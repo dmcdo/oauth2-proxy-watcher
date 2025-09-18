@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+
+import argparse
+import time
+from datetime import datetime
+from os import environ
+from os.path import getmtime, isfile
+from secrets import token_urlsafe
+from shutil import which
+from signal import SIGHUP
+from subprocess import Popen
+from sys import argv, exit, stderr
+
+INJECT_RANDOM_COOKIE_SECRET = environ.get("INJECT_RANDOM_COOKIE_SECRET", "").lower() == "true"
+
+def p(value: str) -> None:
+    print(datetime.now(), ": ", value, sep="", file=stderr)
+
+
+try:
+    WATCHER_INTERVAL_SECONDS = float(environ["WATCHER_INTERVAL_SECONDS"])
+except Exception:
+    WATCHER_INTERVAL_SECONDS = 5.0
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--tls-cert-file")
+parser.add_argument("--tls-key-file")
+arguments, _ = parser.parse_known_args()
+
+cert = arguments.tls_cert_file
+key = arguments.tls_key_file
+
+cert_mtime = getmtime(cert) if cert and isfile(cert) else 1.0
+key_mtime = getmtime(key) if key and isfile(key) else 1.0
+
+proxy_args = [which("oauth2-proxy"), *argv[1:]]
+if INJECT_RANDOM_COOKIE_SECRET:
+    proxy_args.append("--cookie-secret")
+    proxy_args.append(token_urlsafe(32))
+
+proxy_proc = Popen(proxy_args, env=environ)
+
+while True:
+    if cert and key and isfile(cert) and isfile(key):
+        new_cert_mtime = getmtime(cert)
+        new_key_mtime = getmtime(key)
+
+        if new_cert_mtime != cert_mtime and new_key_mtime != key_mtime:
+            cert_mtime = new_cert_mtime
+            key_mtime = new_key_mtime
+            proxy_proc.send_signal(SIGHUP)
+            p(f"Sent SIGHUP to {proxy_proc.pid}")
+
+    if proxy_proc.poll() is not None:
+        p(f"{proxy_proc.pid} terminated with code {proxy_proc.returncode}")
+        exit(proxy_proc.returncode)
+
+    time.sleep(WATCHER_INTERVAL_SECONDS)
